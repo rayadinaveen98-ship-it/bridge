@@ -7,8 +7,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import pg from "pg";
-import {createPostgresService} from "../../src/postgres.mjs";
-import {createOutboxDispatcher} from "../../src/outbox.mjs";
+import {createPostgresService} from "../../../src/postgres.mjs";
+import {createOutboxDispatcher} from "../../../src/outbox.mjs";
 import {withActualPg18SignedProof,assertOnlyDisposablePg18}
   from "../privileges/b3c2r2_actual_schema_fixture.mjs";
 import {subject} from "../identity/fixtures.mjs";
