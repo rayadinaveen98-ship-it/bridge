@@ -10,8 +10,8 @@ test("acknowledges delivery only after publisher completes",async()=>{
   const pool={async query(sql,args){
     calls.push(sql);
     if(sql.includes("WITH claim")){
-      assert.match(sql,/conv\\.policy_version IS NULL/);
-      assert.match(sql,/conv\\.v2_session_role IS NULL/);
+      assert.match(sql,/conv\.policy_version IS NULL/);
+      assert.match(sql,/conv\.v2_session_role IS NULL/);
       return {rows:[event]};
     }
     if(sql.includes("FROM bridge_conversations WHERE id="))return {rows:[{ok:1}]};
@@ -30,8 +30,8 @@ test("publisher failures leave event retryable instead of acknowledging",async()
   const pool={async query(sql){
     calls.push(sql);
     if(sql.includes("WITH claim")){
-      assert.match(sql,/conv\\.policy_version IS NULL/);
-      assert.match(sql,/conv\\.v2_session_role IS NULL/);
+      assert.match(sql,/conv\.policy_version IS NULL/);
+      assert.match(sql,/conv\.v2_session_role IS NULL/);
       return {rows:[event]};
     }
     if(sql.includes("FROM bridge_conversations WHERE id="))return {rows:[{ok:1}]};
