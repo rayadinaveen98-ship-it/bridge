@@ -1,9 +1,15 @@
 import { randomInt } from "node:crypto";
 import { findCandidate } from "../../../packages/matching/src/index.mjs";
 import { ApiError } from "./auth.mjs";
+import {assertLegacyRoom,legacyRoomPredicate,legacyConnectionPredicate,unavailable} from "./v2/v1_firewall.mjs";
 
 const MATCH_MUTEX_ID = 714411; // M1 only; global matchmaking/blocks lock, revisit for scaling.
 const PAGE_SIZE = 50;
+async function v1Mutex(c){
+  // Global-first lock order; a lock timeout must fail closed.
+  await c.query("SET LOCAL lock_timeout = '2000ms'");
+  await c.query("SELECT pg_advisory_xact_lock($1)",[MATCH_MUTEX_ID]);
+}
 
 export async function transaction(pool, action) {
   const client = await pool.connect();
@@ -52,10 +58,12 @@ async function blocked(c, a, b) {
 }
 
 async function participants(c, conversationId, subject) {
+  await v1Mutex(c);
   const me = await account(c,subject,true);
   const conv = requireRows(await c.query(
-    "SELECT id,state,kind,next_message_sequence,match_session_id FROM bridge_conversations WHERE id=$1 FOR UPDATE",
+    "SELECT id,state,kind,next_message_sequence,match_session_id,policy_version,v2_session_role FROM bridge_conversations WHERE id=$1 FOR UPDATE",
     [conversationId]), 404);
+  assertLegacyRoom(conv);
   const q = await c.query(
     "SELECT account_id,left_at FROM bridge_conversation_participants WHERE conversation_id=$1 ORDER BY account_id", [conversationId]);
   const members=q.rows.map(x=>x.account_id);
@@ -65,6 +73,24 @@ async function participants(c, conversationId, subject) {
   return {me,other,conv,participant:q.rows.find(x=>x.account_id===me.id)};
 }
 
+async function authorizeLegacyEvents(c,subject,conversationId) {
+  const {other,conv,participant,me}=await participants(c,conversationId,subject);
+  if(conv.state!=="open" || participant.left_at)
+    throw new ApiError(403,"conversation_closed");
+  const recipient=await c.query(
+    "SELECT status,age_verified_at,safety_eligible FROM bridge_accounts WHERE id=$1",[other]);
+  if(recipient.rows[0]?.status!=="active" || !recipient.rows[0]?.age_verified_at ||
+     recipient.rows[0]?.safety_eligible!==true)
+    throw new ApiError(403,"recipient_unavailable");
+  if(conv.kind==="connection"){
+    const pair=[me.id,other].sort();
+    const linked=await c.query(
+      "SELECT 1 FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL",pair);
+    if(!linked.rows.length)throw new ApiError(403,"connection_closed");
+  }
+  return true;
+}
+
 export function createPostgresService(pool, onError = () => {}) {
   if (!pool?.query || !pool?.connect) throw new TypeError("Postgres pool required");
   return {
@@ -72,23 +98,13 @@ export function createPostgresService(pool, onError = () => {}) {
     // Checked on connection AND before every live notification. The client
     // never chooses its own age, account ID or moderation eligibility.
     async authorizeEvents(subject,conversationId) {
+      return transaction(pool,c=>authorizeLegacyEvents(c,subject,conversationId));
+    },
+    async withLegacyDeliveryPermission(subject,conversationId,emit) {
+      if(typeof emit!=="function")throw new TypeError("Delivery callback required");
       return transaction(pool,async c=>{
-        const {other,conv,participant,me}=await participants(c,conversationId,subject);
-        if(conv.state!=="open" || participant.left_at)
-          throw new ApiError(403,"conversation_closed");
-        const recipient=await c.query(
-          "SELECT status,age_verified_at,safety_eligible FROM bridge_accounts WHERE id=$1",[other]);
-        if(recipient.rows[0]?.status!=="active" || !recipient.rows[0]?.age_verified_at ||
-           recipient.rows[0]?.safety_eligible!==true)
-          throw new ApiError(403,"recipient_unavailable");
-        if(conv.kind==="connection"){
-          const pair=[me.id,other].sort();
-          const linked=await c.query(
-            "SELECT 1 FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL",
-            pair);
-          if(!linked.rows.length)throw new ApiError(403,"connection_closed");
-        }
-        return true;
+        await authorizeLegacyEvents(c,subject,conversationId);
+        return emit();
       });
     },
     async bootstrap(subject) {
