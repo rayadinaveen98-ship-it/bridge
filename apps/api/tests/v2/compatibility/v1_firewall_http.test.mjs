@@ -5,8 +5,8 @@
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {randomUUID} from "node:crypto";
-import {createHandler} from "../../src/http.mjs";
-import {createLiveHub} from "../../src/live.mjs";
+import {createHandler} from "../../../src/http.mjs";
+import {createLiveHub} from "../../../src/live.mjs";
 import {signedToken,subject} from "../identity/fixtures.mjs";
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
