@@ -5,6 +5,12 @@ import {assertLegacyRoom,legacyRoomPredicate,legacyConnectionPredicate,unavailab
 
 const MATCH_MUTEX_ID = 714411; // M1 only; global matchmaking/blocks lock, revisit for scaling.
 const PAGE_SIZE = 50;
+// Do not allow a nullable-policy V1 room to reuse a relationship that has
+// already acquired a V2-only direct room, even before the relation is marked.
+const LEGACY_RELATION_NO_V2_ALIAS =
+  "AND NOT EXISTS (SELECT 1 FROM bridge_conversations v2_alias "+
+  "WHERE v2_alias.connection_id=bridge_connections.id AND "+
+  "(v2_alias.policy_version IS NOT NULL OR v2_alias.v2_session_role IS NOT NULL))";
 async function v1Mutex(c){
   // Global-first lock order; a lock timeout must fail closed.
   await c.query("SET LOCAL lock_timeout = '2000ms'");
@@ -86,7 +92,8 @@ async function authorizeLegacyEvents(c,subject,conversationId) {
   if(conv.kind==="connection"){
     const pair=[me.id,other].sort();
     const linked=await c.query(
-      "SELECT 1 FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL",pair);
+      "SELECT 1 FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL " +
+      LEGACY_RELATION_NO_V2_ALIAS,pair);
     if(!linked.rows.length)throw new ApiError(403,"connection_closed");
   }
   return true;
@@ -308,7 +315,8 @@ export function createPostgresService(pool, onError = () => {}) {
            otherAccount.rows[0]?.safety_eligible!==true) throw new ApiError(403,"recipient_unavailable");
         if(conv.kind==="connection"){
           const valid=await c.query("SELECT 1 FROM bridge_connections WHERE " +
-            "member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL",[...[me.id,other].sort()]);
+            "member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL " +
+            LEGACY_RELATION_NO_V2_ALIAS,[...[me.id,other].sort()]);
           if(!valid.rows.length) throw new ApiError(403,"connection_closed");
         }
         const old=await c.query(
@@ -369,7 +377,8 @@ export function createPostgresService(pool, onError = () => {}) {
           const pair=[me.id,other].sort();
           const current=await c.query(
             "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 " +
-            "AND ended_at IS NULL AND policy_version IS NULL",[...pair]);
+            "AND ended_at IS NULL AND policy_version IS NULL " +
+             LEGACY_RELATION_NO_V2_ALIAS,[...pair]);
           if(!current.rows.length)throw new ApiError(409,"connection_closed");
           return {status:"connected",connectionId:current.rows[0].id};
         }
@@ -389,7 +398,8 @@ export function createPostgresService(pool, onError = () => {}) {
         let connectionId=existing.rows[0]?.id;
         if(!connectionId) {
           const same=await c.query(
-            "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL",
+            "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL " +
+             LEGACY_RELATION_NO_V2_ALIAS,
             pair);
           connectionId=same.rows[0]?.id;
         }
