@@ -109,8 +109,8 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async bootstrap(subject) {
-      return transaction(pool,async c=>{
-        await v1Mutex(c);
+      const c=await pool.connect();
+      try {
         const me=await account(c,subject);
         const q=await c.query(
           "SELECT code,display_name FROM bridge_supported_languages " +
@@ -141,7 +141,7 @@ export function createPostgresService(pool, onError = () => {}) {
           activeSearchRequestId:waiting.rows[0]?.request_id||null,
           featureFlags:{voice:false,video:false,publicChat:false}
         };
-      });
+      } finally {c.release();}
     },
     async setPreferences(subject,body) {
       await transaction(pool,async c=>{
