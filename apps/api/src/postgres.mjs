@@ -307,7 +307,7 @@ export function createPostgresService(pool, onError = () => {}) {
            otherAccount.rows[0]?.safety_eligible!==true) throw new ApiError(403,"recipient_unavailable");
         if(conv.kind==="connection"){
           const valid=await c.query("SELECT 1 FROM bridge_connections WHERE " +
-            "member_low=$1 AND member_high=$2 AND ended_at IS NULL",[...[me.id,other].sort()]);
+            "member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL",[...[me.id,other].sort()]);
           if(!valid.rows.length) throw new ApiError(403,"connection_closed");
         }
         const old=await c.query(
@@ -368,7 +368,7 @@ export function createPostgresService(pool, onError = () => {}) {
           const pair=[me.id,other].sort();
           const current=await c.query(
             "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 " +
-            "AND ended_at IS NULL",[...pair]);
+            "AND ended_at IS NULL AND policy_version IS NULL",[...pair]);
           if(!current.rows.length)throw new ApiError(409,"connection_closed");
           return {status:"connected",connectionId:current.rows[0].id};
         }
@@ -388,7 +388,7 @@ export function createPostgresService(pool, onError = () => {}) {
         let connectionId=existing.rows[0]?.id;
         if(!connectionId) {
           const same=await c.query(
-            "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL",
+            "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL",
             pair);
           connectionId=same.rows[0]?.id;
         }
@@ -407,10 +407,12 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async connections(subject) {
-      const me=requireRows(await pool.query(
+      return transaction(pool,async c=>{
+        await v1Mutex(c);
+        const me=requireRows(await c.query(
         "SELECT id FROM bridge_accounts WHERE auth_subject=$1 AND status='active' " +
         "AND age_verified_at IS NOT NULL AND safety_eligible=true",[subject]),403);
-      const q=await pool.query(
+        const q=await c.query(
         "SELECT co.id,co.source_conversation_id,co.created_at,p.pseudonym " +
         "FROM bridge_connections co JOIN bridge_profiles p ON p.account_id = " +
         "(CASE WHEN co.member_low=$1 THEN co.member_high ELSE co.member_low END) " +
@@ -419,12 +421,15 @@ export function createPostgresService(pool, onError = () => {}) {
         "WHERE (co.member_low=$1 OR co.member_high=$1) AND co.ended_at IS NULL " +
         "AND peer.status='active' AND peer.age_verified_at IS NOT NULL " +
         "AND peer.safety_eligible=true AND conversation.state='open' " +
+         "AND "+legacyRoomPredicate("conversation")+" " +
+         "AND "+legacyConnectionPredicate("co")+" " +
         "AND NOT EXISTS(SELECT 1 FROM bridge_blocks b WHERE " +
         "(b.blocker_id=co.member_low AND b.blocked_id=co.member_high) OR " +
         "(b.blocker_id=co.member_high AND b.blocked_id=co.member_low)) " +
         "ORDER BY co.created_at DESC LIMIT 100",[me.id]);
       return q.rows.map(x=>({id:x.id,conversationId:x.source_conversation_id,
         pseudonym:x.pseudonym,createdAt:x.created_at}));
+      });
     },
     async block(subject,targetId) {
       await transaction(pool,async c=>{
@@ -456,8 +461,11 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async unblock(subject,targetId) {
-      const me=requireRows(await pool.query("SELECT id FROM bridge_accounts WHERE auth_subject=$1",[subject]),403);
-      await pool.query("DELETE FROM bridge_blocks WHERE blocker_id=$1 AND blocked_id=$2",[me.id,targetId]);
+      await transaction(pool,async c=>{
+        await v1Mutex(c);
+        const me=await account(c,subject);
+        await c.query("DELETE FROM bridge_blocks WHERE blocker_id=$1 AND blocked_id=$2",[me.id,targetId]);
+      });
     },
     async report(subject,input) {
       return transaction(pool,async c=>{
