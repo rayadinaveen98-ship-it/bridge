@@ -1,6 +1,6 @@
 # Bridge B3c-2R3B-2B — V1 privacy firewall implementation evidence
 
-**Status:** IMPLEMENTED IN ISOLATED DRAFT PR #69 / **SECURITY AND MERGE GATE BLOCKED UNTIL FINAL HEAD CI AND ALL F01–F24 CLOSE**.
+**Status:** IMPLEMENTED / 24-of-24 discrete PG18 TAP tests SUCCESS on source head `7578cb1d358bb81f3f91f664eb8c3d020edc78c0` / **MERGE GATE STILL BLOCKED by PARTIAL F01–F24 items and pending independent evidence-head CI**. Passing 24 TAP checks does **not** mean every F01–F24 acceptance area is complete; several F cases are grouped, and several remain partial.
 **Started:** 2026-12-17. **Source base:** `main@11263c59a0fcf6231ef2f82186f49dfac7051d53`, prior 2A test-only PR #67 merged and 10/10 postmerge checks PASS. **No hosted V2 activation.**
 **Approval:** Founder approved the revised 16-file path allowlist in draft docs [PR #68](https://github.com/rayadinaveen98-ship-it/bridge/pull/68), with test-only PostgreSQL 18 and no source merge or hosted change. Implemented changes remain within the approved allowlist.
 
@@ -18,30 +18,38 @@ Each case receives an explicit classification; passing a synthetic case is not h
 
 | Case | Scope in isolated tests | Current evidence classification |
 |---|---|---|
-| F01 | Existing V1 random message read/write and idempotency | PENDING final-head PG18 |
-| F02 | Existing V1 direct message and list | PENDING final-head PG18 |
-| F03 | V2 random room old GET denied | PENDING final-head PG18 |
-| F04 | V2 random POST no plaintext/outbox/sequence | PENDING final-head PG18 |
-| F05 | V2 direct GET/POST denied | PENDING final-head PG18 |
-| F06 | V2 room SSE open denied | PENDING final-head PG18 |
-| F07 | Old already-open SSE revocation | PENDING final-head PG18; async/publish race review remains |
+| F01 | Existing V1 random message read/write and idempotency | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F02 | Existing V1 direct message and list | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F03 | V2 random room old GET denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F04 | V2 random POST no plaintext/outbox/sequence | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F05 | V2 direct GET/POST denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F06 | V2 room SSE open denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F07 | Old already-open SSE revocation | PARTIAL: synthetic authorization/publish test PASS; multi-node and full race review outstanding |
 | F08 | V1 bootstrap/queueStatus V2 marker filtered | PARTIAL: read-only bootstrap cutover concurrency not certified |
-| F09 | Peer, connections and V2 relation metadata filtered | PENDING final-head PG18 |
-| F10 | Legacy vote/Keep on marked room rejected | PENDING final-head PG18 |
-| F11 | Legacy close on marked room rejected | PENDING final-head PG18 |
-| F12 | Block-first legacy write denied | PENDING final-head PG18 |
-| F13 | Legacy write-before-Block preservation + future denial | PENDING final-head PG18 |
-| F14 | Unblock common mutex, no room/connection resurrection | PENDING final-head PG18 |
+| F09 | Peer, connections and V2 relation metadata filtered | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F10 | Legacy vote/Keep on marked room rejected | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F11 | Legacy close on marked room rejected | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F12 | Block-first legacy write denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F13 | Legacy write-before-Block preservation + future denial | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F14 | Unblock common mutex, no room/connection resurrection | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F15 | V1 vote/close V2 mixed operations | PARTIAL: synthetic test, not full V2 SEND/Keep worker matrix |
 | F16 | Cooperative admin account suspension while writer waits | PARTIAL: unknown external writers and non-cooperative admin paths not proven |
-| F17 | Safety report intake without V2 history entitlement | PENDING final-head PG18; case access remains V2-07 |
-| F18 | Old outbox never claims/sends V2 secure hint | PENDING final-head PG18 |
+| F17 | Safety report intake without V2 history entitlement | PASS (PG18 source-head 7578cb1; final evidence-head CI pending); case access remains V2-07 |
+| F18 | Old outbox never claims/sends V2 secure hint | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F19 | Guessed and marked ID error parity | PARTIAL: code/status tested, timing/oracle distribution not measured |
 | F20 | Transaction rollback, no unauthorized mutation | PARTIAL: no broad write-stage fault-injection matrix |
 | F21 | Independent mixed-operation lock/latency smoke sample | PARTIAL: no production throughput, p95/p99, deadlock stress |
-| F22 | Legacy reconnect after marker cutover denied | PENDING final-head PG18 |
+| F22 | Legacy reconnect after marker cutover denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F23 | SSE abort/revocation cleans subscriber | PARTIAL: aborting in-flight V1 POST not yet proven under full concurrency |
 | F24 | Legacy QA identity preservation, checked-in migrations | PARTIAL: synthetic QA only; hosted migration drift/cutover independently gated |
+
+## Reviewed source-head CI evidence — 2026-12-17
+
+- Exact reviewed source SHA before this evidence-only revision: `7578cb1d358bb81f3f91f664eb8c3d020edc78c0`.
+- New [PG18 V1 firewall workflow #49967121197](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967121197) completed **SUCCESS**, Node TAP **24 tests / 24 passed / 0 failed / 0 cancelled / 0 skipped**, covering grouped F01–F24 cases under the attested real 0001..0008 schema. An independent branch run [#49967115755](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967115755) also SUCCESS.
+- Predecessor `B3c-2R3B-2A` trust-boundary run [#49967121257](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967121257) completed SUCCESS, including the updated safe TB-L01/TB-L02 checks rather than passing old unsafe reproductions.
+- Previous implementation-head Foundation matching jobs passed after preserving old bootstrap semantics. At this source-head review, the remaining full PG16 integration and predecessor workflow statuses must be checked and recorded on the new **evidence-only final SHA** before a merge decision.
+- No unsafe negative test was disabled, and no evidence here certifies production roles, host cutover, cross-worker scaling, timing-oracle parity or physical Android behavior.
 
 ## Test environment and audit controls
 
