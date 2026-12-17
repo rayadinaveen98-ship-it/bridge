@@ -271,3 +271,46 @@ test("real PostgreSQL: public-style database role cannot directly read protected
     await pool.end();
   }
 });
+
+test("real PostgreSQL: legacy QA messages preserved while V2-marked room is sealed",{
+  skip:!process.env.BRIDGE_TEST_DATABASE_URL
+},async()=>{
+  const url=new URL(process.env.BRIDGE_TEST_DATABASE_URL);
+  if(!["127.0.0.1","localhost","::1"].includes(url.hostname)||
+    url.pathname!=="/bridge_test")throw Error("disposable PG16 required");
+  const {Pool}=await import("pg");
+  const pool=new Pool({connectionString:process.env.BRIDGE_TEST_DATABASE_URL,max:3});
+  const a={id:randomUUID(),subject:"v1-firewall-a-"+randomUUID()};
+  const b={id:randomUUID(),subject:"v1-firewall-b-"+randomUUID()};
+  const legacy=randomUUID(),v2=randomUUID();
+  const service=createPostgresService(pool);
+  try{
+    for(const user of [a,b])
+      await pool.query("INSERT INTO bridge_accounts(id,auth_subject,status,age_verified_at,safety_eligible) "+
+        "VALUES($1,$2,'active',clock_timestamp(),true)",[user.id,user.subject]);
+    for(const [id,policy,role] of [[legacy,null,null],[v2,"bridge-v2","random"]]){
+      await pool.query("INSERT INTO bridge_conversations(id,kind,state,policy_version,v2_session_role) "+
+        "VALUES($1,'random','open',$2,$3)",[id,policy,role]);
+      for(const user of [a,b])await pool.query(
+        "INSERT INTO bridge_conversation_participants(conversation_id,account_id) VALUES($1,$2)",
+        [id,user.id]);
+    }
+    const input={clientMessageId:randomUUID(),body:"Synthetic V1 retained"};
+    const sent=await service.sendMessage(a.subject,legacy,input);
+    assert.equal(sent.body,input.body);
+    const before=await pool.query("SELECT next_message_sequence FROM bridge_conversations WHERE id=$1",[v2]);
+    await assert.rejects(service.sendMessage(a.subject,v2,{
+      clientMessageId:randomUUID(),body:"must not insert"
+    }),e=>e.status===404&&e.code==="resource_unavailable");
+    await assert.rejects(service.messages(a.subject,v2,0),
+      e=>e.status===404&&e.code==="resource_unavailable");
+    assert.equal((await pool.query("SELECT next_message_sequence FROM bridge_conversations WHERE id=$1",
+      [v2])).rows[0].next_message_sequence,before.rows[0].next_message_sequence);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM bridge_messages WHERE conversation_id=$1",
+      [v2])).rows[0].n,0);
+    assert.equal((await service.messages(b.subject,legacy,0))[0].body,input.body);
+    const report=await service.report(a.subject,{reportedAccountId:b.id,conversationId:v2,
+      category:"spam",details:"Synthetic V2 case, no history access"});
+    assert.equal(report.state,"queued");
+  }finally{await pool.end();}
+});
