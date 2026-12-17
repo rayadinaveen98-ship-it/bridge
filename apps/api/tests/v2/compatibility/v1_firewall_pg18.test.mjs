@@ -37,7 +37,7 @@ async function setup(db,people){
   }
   // The fixture's AB/BC relations are V2-only, not visible from old V1 lists.
   await db.query("UPDATE bridge_connections SET policy_version='bridge-v2' "+
-    "WHERE id=ANY($1::uuid[])",[people.ab.connectionId,people.bc.connectionId]);
+    "WHERE id=ANY($1::uuid[])",[[people.ab.connectionId,people.bc.connectionId]]);
   const legacyRandom=await addRoom(db,[people.a,people.b]);
   const legacySse=await addRoom(db,[people.a,people.b]);
   const legacyRace=await addRoom(db,[people.a,people.b]);
