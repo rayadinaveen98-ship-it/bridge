@@ -108,8 +108,8 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async bootstrap(subject) {
-      const c=await pool.connect();
-      try {
+      return transaction(pool,async c=>{
+        await v1Mutex(c);
         const me=await account(c,subject);
         const q=await c.query(
           "SELECT code,display_name FROM bridge_supported_languages " +
@@ -125,6 +125,7 @@ export function createPostgresService(pool, onError = () => {}) {
           "part.conversation_id=conv.id AND part.account_id=slot.account_id " +
           "WHERE slot.account_id=$1 AND ms.state='active' " +
           "AND conv.kind='random' AND conv.state='open' " +
+          "AND "+legacyRoomPredicate("conv")+" " +
           "AND part.left_at IS NULL LIMIT 1", [me.id]);
         // Only a live waiting request can be resumed. An already-matched
         // conversation takes precedence; expired or reserved queue rows are
@@ -139,7 +140,7 @@ export function createPostgresService(pool, onError = () => {}) {
           activeSearchRequestId:waiting.rows[0]?.request_id||null,
           featureFlags:{voice:false,video:false,publicChat:false}
         };
-      } finally {c.release();}
+      });
     },
     async setPreferences(subject,body) {
       await transaction(pool,async c=>{
@@ -177,8 +178,9 @@ export function createPostgresService(pool, onError = () => {}) {
         }
         if(existing && existing.request_id===idempotencyKey) {
           if(existing.state==="reserved"){
-            const found=await c.query("SELECT id FROM bridge_conversations WHERE match_session_id=$1",[existing.match_session_id]);
-            return {requestId:idempotencyKey,state:"connected",conversationId:found.rows[0]?.id||null};
+            const found=await c.query("SELECT id FROM bridge_conversations WHERE match_session_id=$1 AND policy_version IS NULL AND v2_session_role IS NULL",[existing.match_session_id]);
+            if(!found.rows.length)throw unavailable();
+            return {requestId:idempotencyKey,state:"connected",conversationId:found.rows[0].id};
           }
           return {requestId:idempotencyKey,state:existing.state};
         }
@@ -245,15 +247,20 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async queueStatus(subject,requestId) {
-      const me=await pool.query("SELECT id FROM bridge_accounts WHERE auth_subject=$1",[subject]);
-      const a=requireRows(me,403,"account_unavailable");
-      const q=requireRows(await pool.query(
-        "SELECT q.state,q.expires_at,q.match_session_id,c.id AS conversation_id " +
-        "FROM bridge_match_queue q LEFT JOIN bridge_conversations c ON c.match_session_id=q.match_session_id " +
-        "WHERE q.account_id=$1 AND q.request_id=$2",[a.id,requestId]));
-      const expired=q.state==="waiting" && new Date(q.expires_at).getTime()<=Date.now();
-      return {requestId,state:expired?"expired":q.state==="reserved"?"connected":q.state,
-        conversationId:q.conversation_id||null};
+      return transaction(pool,async c=>{
+        await v1Mutex(c);
+        const me=await c.query("SELECT id FROM bridge_accounts WHERE auth_subject=$1",[subject]);
+        const a=requireRows(me,403,"account_unavailable");
+        const q=requireRows(await c.query(
+          "SELECT q.state,q.expires_at,q.match_session_id,c.id AS conversation_id " +
+          "FROM bridge_match_queue q LEFT JOIN bridge_conversations c " +
+          "ON c.match_session_id=q.match_session_id AND "+legacyRoomPredicate("c")+" " +
+          "WHERE q.account_id=$1 AND q.request_id=$2",[a.id,requestId]));
+        if(q.state==="reserved" && !q.conversation_id)throw unavailable();
+        const expired=q.state==="waiting" && new Date(q.expires_at).getTime()<=Date.now();
+        return {requestId,state:expired?"expired":q.state==="reserved"?"connected":q.state,
+          conversationId:q.conversation_id||null};
+      });
     },
     async cancelQueue(subject,requestId) {
       await transaction(pool,async c=>{
