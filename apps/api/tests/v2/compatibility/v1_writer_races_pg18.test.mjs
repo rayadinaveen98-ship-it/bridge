@@ -1,0 +1,107 @@
+/**
+ * B3c-2R3B-2B mixed-operation concurrency checks on independently logged-in
+ * PostgreSQL 18 sessions. No hosted worker/issuer/Android claims.
+ */
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {subject} from "../identity/fixtures.mjs";
+
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export async function writerRaceCases(t,{admin,svc,people,rooms,isDenied}){
+  await t.test("F13: V1 send commits first, subsequent Block closes access but preserves safety evidence",async()=>{
+    const msg=await svc.sendMessage(subject(people.a),rooms.legacyRace,{
+      clientMessageId:randomUUID(),body:"SYNTHETIC_BEFORE_BLOCK"});
+    assert.equal(msg.sequenceNumber,1);
+    await svc.block(subject(people.a),people.b);
+    const r=(await admin.query("SELECT body FROM bridge_messages WHERE id=$1",[msg.id])).rows[0];
+    assert.equal(r.body,"SYNTHETIC_BEFORE_BLOCK");
+    const room=(await admin.query("SELECT state FROM bridge_conversations WHERE id=$1",
+      [rooms.legacyRace])).rows[0];
+    assert.equal(room.state,"closed");
+  });
+  await t.test("F12: Block committed first denies new V1 write and outbox",async()=>{
+    await assert.rejects(svc.sendMessage(subject(people.b),rooms.legacyRace,{
+      clientMessageId:randomUUID(),body:"SYNTHETIC_AFTER_BLOCK"
+    }),e=>["blocked","conversation_closed","resource_unavailable"].includes(e.code));
+    const unauthorized=await admin.query("SELECT count(*)::int n FROM bridge_messages "+
+      "WHERE conversation_id=$1 AND body=$2",
+      [rooms.legacyRace,"SYNTHETIC_AFTER_BLOCK"]);
+    assert.equal(unauthorized.rows[0].n,0);
+  });
+  await t.test("F14/F20: Unblock waits behind mutex; cannot resurrect ended room/connection",async()=>{
+    await admin.query("BEGIN");
+    let pending,settled=false,failed;
+    try{
+      await admin.query("SELECT pg_advisory_xact_lock(714411)");
+      pending=svc.unblock(subject(people.a),people.b)
+        .then(()=>{settled=true;},e=>{settled=true;failed=e;});
+      await sleep(150);
+      assert.equal(settled,false);
+      assert.equal((await admin.query(
+        "SELECT count(*)::int n FROM bridge_blocks WHERE blocker_id=$1 AND blocked_id=$2",
+        [people.a,people.b])).rows[0].n,1);
+    }finally{await admin.query("ROLLBACK");}
+    if(pending)await pending;
+    if(failed)throw failed;
+    assert.equal(settled,true);
+    const state=(await admin.query("SELECT state FROM bridge_conversations WHERE id=$1",
+      [rooms.legacyRace])).rows[0].state;
+    assert.equal(state,"closed");
+    await assert.rejects(svc.messages(subject(people.a),rooms.legacyRace,0),
+      e=>e.code==="conversation_closed");
+  });
+  await t.test("F15: V1 Keep and Close cannot race into V2-only direct/random room",async()=>{
+    const outcomes=await Promise.allSettled([
+      svc.castVote(subject(people.a),rooms.v2Random,"accept"),
+      svc.closeConversation(subject(people.a),rooms.v2Random)
+    ]);
+    assert.equal(outcomes.length,2);
+    for(const x of outcomes){
+      assert.equal(x.status,"rejected");
+      assert.equal(isDenied(x.reason),true);
+    }
+    assert.equal((await admin.query("SELECT state FROM bridge_conversations WHERE id=$1",
+      [rooms.v2Random])).rows[0].state,"closed",
+      "Block may close this V2 room; legacy operations must not reopen it");
+  });
+  await t.test("F16: authorized writer waits for cooperative account revocation and rechecks state",async()=>{
+    await admin.query("BEGIN");
+    let pending;
+    try{
+      await admin.query("SELECT pg_advisory_xact_lock(714411)");
+      await admin.query("UPDATE bridge_accounts SET status='suspended' WHERE id=$1",[people.c]);
+      pending=svc.sendMessage(subject(people.a),rooms.legacyDirect,{
+        clientMessageId:randomUUID(),body:"SYNTHETIC_SUSPENDED_DENIAL"
+      }).then(()=>({ok:true}),e=>({ok:false,code:e.code}));
+      await sleep(120);
+      await admin.query("COMMIT");
+      const result=await pending;
+      assert.equal(result.ok,false);
+      assert.equal(result.code,"recipient_unavailable");
+      assert.equal((await admin.query("SELECT count(*)::int n FROM bridge_messages "+
+        "WHERE conversation_id=$1 AND body=$2",
+        [rooms.legacyDirect,"SYNTHETIC_SUSPENDED_DENIAL"])).rows[0].n,0);
+    }catch(e){
+      try{await admin.query("ROLLBACK");}catch{}
+      throw e;
+    }finally{
+      if(pending)await pending.catch(()=>{});
+      await admin.query("UPDATE bridge_accounts SET status='active' WHERE id=$1",[people.c]);
+    }
+  });
+  await t.test("F21: independent V1 workers serialize without deadlock; synthetic latency sampled",async()=>{
+    const started=Date.now();
+    const operations=[
+      svc.sendMessage(subject(people.a),rooms.legacyDirect,{
+        clientMessageId:randomUUID(),body:"RACE_WORKER_1"}),
+      svc.sendMessage(subject(people.c),rooms.legacyDirect,{
+        clientMessageId:randomUUID(),body:"RACE_WORKER_2"}),
+      svc.messages(subject(people.a),rooms.legacyDirect,0)
+    ];
+    const settled=await Promise.allSettled(operations);
+    assert.equal(settled.filter(x=>x.status==="rejected").length,0);
+    const elapsed=Date.now()-started;
+    assert.ok(elapsed<5000,"no worker may hang indefinitely");
+    // This is a disposable single-cluster smoke check, NOT throughput certification.
+  });
+}
