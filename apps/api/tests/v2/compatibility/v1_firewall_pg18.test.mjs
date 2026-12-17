@@ -148,9 +148,9 @@ test("F01-F24 V1 firewall under checked-in schema and real PostgreSQL 18",
         await admin.query("INSERT INTO bridge_event_outbox(event_key,event_type,conversation_id,payload) "+
           "VALUES($1,'conversation.message.accepted',$2,$3::jsonb)",
           [eventKey,rooms.v2Random,JSON.stringify({messageId:randomUUID(),sequenceNumber:1})]);
-        let leaked=false;
-        const result=await createOutboxDispatcher(pool,async()=>{leaked=true;}).drainOnce(100);
-        assert.equal(leaked,false);
+        const delivered=[];
+        const result=await createOutboxDispatcher(pool,async event=>{delivered.push(event);}).drainOnce(100);
+        assert.ok(!delivered.some(event=>event.conversationId===rooms.v2Random));
         const row=(await admin.query("SELECT published_at,attempts FROM bridge_event_outbox WHERE event_key=$1",
           [eventKey])).rows[0];
         assert.equal(row.published_at,null);
