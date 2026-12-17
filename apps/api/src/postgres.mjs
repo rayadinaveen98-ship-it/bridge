@@ -60,10 +60,11 @@ async function blocked(c, a, b) {
 async function participants(c, conversationId, subject) {
   await v1Mutex(c);
   const me = await account(c,subject,true);
-  const conv = requireRows(await c.query(
+  const room=await c.query(
     "SELECT id,state,kind,next_message_sequence,match_session_id,policy_version,v2_session_role FROM bridge_conversations WHERE id=$1 FOR UPDATE",
-    [conversationId]), 404);
-  assertLegacyRoom(conv);
+    [conversationId]);
+  // Identical denial for missing, guessed, V2 and unknown-version rooms.
+  const conv=assertLegacyRoom(room.rows[0]);
   const q = await c.query(
     "SELECT account_id,left_at FROM bridge_conversation_participants WHERE conversation_id=$1 ORDER BY account_id", [conversationId]);
   const members=q.rows.map(x=>x.account_id);
@@ -423,6 +424,9 @@ export function createPostgresService(pool, onError = () => {}) {
         "AND peer.safety_eligible=true AND conversation.state='open' " +
          "AND "+legacyRoomPredicate("conversation")+" " +
          "AND "+legacyConnectionPredicate("co")+" " +
+         "AND NOT EXISTS (SELECT 1 FROM bridge_conversations v2_alias " +
+         "WHERE v2_alias.connection_id=co.id AND " +
+         "(v2_alias.policy_version IS NOT NULL OR v2_alias.v2_session_role IS NOT NULL)) " +
         "AND NOT EXISTS(SELECT 1 FROM bridge_blocks b WHERE " +
         "(b.blocker_id=co.member_low AND b.blocked_id=co.member_high) OR " +
         "(b.blocker_id=co.member_high AND b.blocked_id=co.member_low)) " +
