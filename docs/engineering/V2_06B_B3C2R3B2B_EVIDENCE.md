@@ -1,6 +1,26 @@
 # Bridge B3c-2R3B-2B — V1 privacy firewall implementation evidence
 
-**Status:** IMPLEMENTED / 24-of-24 discrete PG18 TAP tests SUCCESS on source head `7578cb1d358bb81f3f91f664eb8c3d020edc78c0` / **MERGE GATE STILL BLOCKED by PARTIAL F01–F24 items and pending independent evidence-head CI**. Passing 24 TAP checks does **not** mean every F01–F24 acceptance area is complete; several F cases are grouped, and several remain partial.
+## Execution checkpoint — 2026-12-18
+
+**Stage:** B3c-2R3B-2B, isolated defensive verification. [PR #69](https://github.com/rayadinaveen98-ship-it/bridge/pull/69) is draft and unmerged, based on main `11263c59a0fcf6231ef2f82186f49dfac7051d53`. The exact 16 changed paths match the revised scope in [PR #68](https://github.com/rayadinaveen98-ship-it/bridge/pull/68). There is no recorded independent GitHub review. **Gate H: HOLD_V2.**
+
+**Verified prior PR head:** `de59c0fe5a641af6a793097df3dd3401748e141b`. Checked the PR workflow runs by exact SHA and reviewed the firewall and predecessor detailed test logs. Seven workflows and nine jobs completed successfully. Firewall: 24 tests passed; predecessor trust suite: 28 passed; Foundation matching and disposable PG16 integration passed. Baseline links: [49967268125](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268125), [49967268267](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268267), [49967268217](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268217), [49967268196](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268196), [49967268145](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268145), [49967268184](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268184), [49967268083](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/49967268083). Some predecessor fixtures are negative controls; their green CI is not a production acceptance claim.
+
+**Verified test delta:** `250759055364da2ada4b65093c6b78b096bb2481` adds a disposable PG18 regression for an ordinary eligible V1 message that encounters a bounded lock wait. It checks that the timed-out attempt changes no message, sequence, or notification row, and that retrying the same request records exactly one of each. This changes one already-approved test file and no application code, migration, workflow configuration, or hosted system.
+
+**Test-delta verification:** PG18 firewall [PR run 50318198979](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198979) and [push run 50318190071](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318190071) both ran the new retry assertion and reported 25 tests passed, zero failed/skipped. F20 and F21 remain PARTIAL: this closes one rollback/retry example, not broader write-stage fault injection or sustained contention. PR workflow snapshot: [50318198917](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198917) success; [50318198915](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198915) success; [50318198892](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198892) success; [50318198979](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198979) success; [50318198942](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198942) success; [50318198975](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198975) success; [50318198901](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50318198901) success. Verify the all-workflow status and this documentation successor by exact head before advancing.
+
+## Roadmap and release gates — current disposition
+
+- **Implemented, not merged:** V1 compatibility firewall in PR #69. A green run does not close any incomplete case or substitute for independent review. Keep F07, F08, F15, F16, F19, F20, F21, F23 and F24 PARTIAL until their separate evidence is complete.
+- **Next offline work:** verify all regression jobs on the exact current head and obtain independent security review. Prioritize reproducible safe recovery and preservation tests in the current allowlist. Do not claim hosted, independent issuer, or multi-worker behavior from a cooperative disposable fixture. If completing a case requires an additional file or a new runtime surface, stop that operation for explicit scope approval and continue independent authorized work.
+- **First release scope recommendation, not a requirements decision:** keep the core Android Discover → Match → Talk → mutual Keep → Reconnect loop, server-enforced 30-minute accepted-message inactivity, no free chat history, and working block/report/age/consent/safety operations. Defer optional billing and broader discovery/social features. Do not defer approved privacy or safety invariants.
+- **Physical and performance:** [PR #66](https://github.com/rayadinaveen98-ship-it/bridge/pull/66) was merged; the isolated profile APK was previously reported more responsive. [PERF-01](https://github.com/rayadinaveen98-ship-it/bridge/issues/65) remains open for measurements; this is not formal device sign-off or V2 evidence. Preserve current QA and separately verify the exact APK on phone and tablet before acceptance.
+- **Approval gates:** independent review, complete offline acceptance, then separate founder approval before PR #69 merge. Production roles/key custody and any hosted change, V2 activation, new cost, destructive action or release need separate authorization. Android V2 and device/operational readiness follow their own gates. V2-16 What If? remains last before final founder release approval.
+
+## Historical implementation evidence — 2026-12-17
+
+**Status:** IMPLEMENTED / 24-of-24 discrete PG18 TAP tests SUCCESS on source head `7578cb1d358bb81f3f91f664eb8c3d020edc78c0` / **MERGE GATE STILL BLOCKED by PARTIAL F01–F24 items and independent review not recorded at this stage**. Passing 24 TAP checks does **not** mean every F01–F24 acceptance area is complete; several F cases are grouped, and several remain partial.
 **Started:** 2026-12-17. **Source base:** `main@11263c59a0fcf6231ef2f82186f49dfac7051d53`, prior 2A test-only PR #67 merged and 10/10 postmerge checks PASS. **No hosted V2 activation.**
 **Approval:** Founder approved the revised 16-file path allowlist in draft docs [PR #68](https://github.com/rayadinaveen98-ship-it/bridge/pull/68), with test-only PostgreSQL 18 and no source merge or hosted change. Implemented changes remain within the approved allowlist.
 
@@ -18,7 +38,7 @@ Each case receives an explicit classification; passing a synthetic case is not h
 
 | Case | Scope in isolated tests | Current evidence classification |
 |---|---|---|
-| F01 | Existing V1 random message read/write and idempotency | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
+| F01 | Existing V1 random message read/write and idempotency | PASS (PG18 source-head 7578cb1; see the Dec 18 verification above) |
 | F02 | Existing V1 direct message and list | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F03 | V2 random room old GET denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F04 | V2 random POST no plaintext/outbox/sequence | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
