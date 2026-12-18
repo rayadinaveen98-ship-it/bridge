@@ -89,6 +89,32 @@ export async function writerRaceCases(t,{admin,svc,people,rooms,isDenied}){
       await admin.query("UPDATE bridge_accounts SET status='active' WHERE id=$1",[people.c]);
     }
   });
+  await t.test("F20/F21: a timed-out V1 write leaves no changes and retries exactly once",async()=>{
+    const room=rooms.legacyDirect;
+    const input={clientMessageId:randomUUID(),body:"SYNTHETIC_V1_RETRY"};
+    const snapshot=async()=> (await admin.query(
+      "SELECT next_message_sequence::int AS sequence, "+
+      "(SELECT count(*)::int FROM bridge_messages WHERE conversation_id=$1) AS messages, "+
+      "(SELECT count(*)::int FROM bridge_event_outbox WHERE conversation_id=$1) AS events "+
+      "FROM bridge_conversations WHERE id=$1",[room])).rows[0];
+    const before=await snapshot();
+    await admin.query("BEGIN");
+    try{
+      await admin.query("SELECT pg_advisory_xact_lock(714411)");
+      const started=performance.now();
+      await assert.rejects(svc.sendMessage(subject(people.a),room,input),
+        e=>e.code==="55P03");
+      assert.ok(performance.now()-started<6500,"lock wait must be bounded");
+      assert.deepEqual(await snapshot(),before);
+    }finally{await admin.query("ROLLBACK");}
+    const accepted=await svc.sendMessage(subject(people.a),room,input);
+    const duplicate=await svc.sendMessage(subject(people.a),room,input);
+    assert.equal(duplicate.id,accepted.id);
+    assert.equal(accepted.sequenceNumber,before.sequence);
+    assert.deepEqual(await snapshot(),{
+      sequence:before.sequence+1,messages:before.messages+1,events:before.events+1
+    });
+  });
   await t.test("F21: independent V1 workers serialize without deadlock; synthetic latency sampled",async()=>{
     const started=Date.now();
     const operations=[
