@@ -65,6 +65,17 @@ Test-only source `b9751ee963885d352de191386ee8303e3ceef84e` verifies the normal 
 
 F16 desk review at the same source SHA: the reviewed legacy API entry points and PostgreSQL service consume account eligibility on protected paths; the reviewed files do not expose a production account-status writer. The existing F16 test performs and restores a synthetic status change in disposable PostgreSQL, so it does not establish who owns or applies those changes outside that fixture. Before certifying F16, identify the supported status writer(s), their owner, and the expected enforcement point. Operator or hosted confirmation requires separate authority. This narrow code inventory is not independent security certification.
 
+### F08 active-match recovery — verified Dec 19 IST
+
+Test-only source `5a0f429c319b27f08469bc0c383aa916b8da95ee` confirms both participants reopen the same ordinary V1 conversation and the reserved search reports that conversation as connected. [PR PG18](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549894) and [push PG18](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369536980) each passed 32 tests, none failed or skipped. Seven PR workflows passed on that exact source: [50369549842](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549842), [50369549848](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549848), [50369549894](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549894), [50369549850](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549850), [50369549806](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549806), [50369549960](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549960), [50369549840](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50369549840). Both normal V1 recovery modes are now covered in disposable CI. F08 remains PARTIAL for cross-version consistency; this verification is not cutover or hosted evidence.
+
+### Physical-device and release evidence to collect after separate authorization
+
+- Record the Android APK SHA-256, tested source SHA, phone/tablet model and OS, and whether each flow passed on each device. Use approved synthetic QA accounts; omit account identifiers and conversation contents from evidence.
+- On phone and tablet, cover Discover, waiting-search reopen and cancellation, active-conversation reopen, ordinary send and receive, disconnection and reconnection, 30-minute accepted-message inactivity expiry, mutual Keep/reconnect, and normal block/report flows. Confirm no free history appears, and record separate operator evidence for report handling and authorized retention.
+- On each device, measure cold open, Discover-to-match, and send-to-render separately. Record network type and a small sample of repeated runs; do not compare these against disposable database timings as though they measured the same thing. Keep PERF-01 open until measured.
+- No devices or hosted services were exercised for this checkpoint. Keep PR #69 draft. Independent source review, cross-worker/hosted evidence and any scope changes, operator readiness, V2-16 What If?, and founder merge/release decisions remain distinct gates.
+
 ## Historical implementation evidence — 2026-12-17
 
 **Status:** IMPLEMENTED / 24-of-24 discrete PG18 TAP tests SUCCESS on source head `7578cb1d358bb81f3f91f664eb8c3d020edc78c0` / **MERGE GATE STILL BLOCKED by PARTIAL F01–F24 items and independent review not recorded at this stage**. Passing 24 TAP checks does **not** mean every F01–F24 acceptance area is complete; several F cases are grouped, and several remain partial.
@@ -92,7 +103,7 @@ Each case receives an explicit classification; passing a synthetic case is not h
 | F05 | V2 direct GET/POST denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F06 | V2 room SSE open denied | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F07 | Old already-open SSE revocation | PARTIAL: synthetic authorization/publish test PASS; multi-node and full race review outstanding |
-| F08 | V1 bootstrap/queueStatus V2 marker filtered | PARTIAL: ordinary waiting-search recovery verified; active-match recovery and cutover consistency not certified |
+| F08 | V1 bootstrap/queueStatus V2 marker filtered | PARTIAL: ordinary waiting search and active-match recovery verified; cross-version consistency not certified |
 | F09 | Peer, connections and V2 relation metadata filtered | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F10 | Legacy vote/Keep on marked room rejected | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
 | F11 | Legacy close on marked room rejected | PASS (PG18 source-head 7578cb1; final evidence-head CI pending) |
