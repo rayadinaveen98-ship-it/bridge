@@ -132,6 +132,40 @@ test("F01-F24 V1 firewall under checked-in schema and real PostgreSQL 18",
             [people.c,requestId]);
         }
       });
+      await t.test("F08: an ordinary active V1 match reopens the same conversation",async()=>{
+        const requestId=randomUUID();
+        const members=[people.a,people.b].sort();
+        const roomId=rooms.legacyRandom;
+        const match=await admin.query(
+          "INSERT INTO bridge_match_sessions(member_low,member_high,language_code,state,lease_expires_at) "+
+          "VALUES($1,$2,'en','active',clock_timestamp()+interval '10 minutes') RETURNING id",members);
+        const matchId=match.rows[0].id;
+        try{
+          await admin.query("UPDATE bridge_conversations SET match_session_id=$2 WHERE id=$1",
+            [roomId,matchId]);
+          for(const person of members)
+            await admin.query("INSERT INTO bridge_active_match_slots(account_id,match_session_id) VALUES($1,$2)",
+              [person,matchId]);
+          await admin.query("INSERT INTO bridge_match_queue(account_id,request_id,state,intention,expires_at,match_session_id) "+
+            "VALUES($1,$2,'reserved','just_chat',clock_timestamp()+interval '2 minutes',$3)",
+            [people.a,requestId,matchId]);
+          for(const person of members){
+            const reopened=await svc.bootstrap(subject(person));
+            assert.equal(reopened.activeConversationId,roomId);
+            assert.equal(reopened.activeSearchRequestId,null);
+          }
+          assert.deepEqual(await svc.queueStatus(subject(people.a),requestId),{
+            requestId,state:"connected",conversationId:roomId
+          });
+        }finally{
+          await admin.query("DELETE FROM bridge_match_queue WHERE account_id=$1 AND request_id=$2",
+            [people.a,requestId]);
+          await admin.query("DELETE FROM bridge_active_match_slots WHERE match_session_id=$1",[matchId]);
+          await admin.query("UPDATE bridge_conversations SET match_session_id=NULL WHERE id=$1 AND match_session_id=$2",
+            [roomId,matchId]);
+          await admin.query("DELETE FROM bridge_match_sessions WHERE id=$1",[matchId]);
+        }
+      });
       await t.test("F08: bootstrap and queueStatus suppress V2 match/room identifiers",async()=>{
         const requestId=randomUUID();
         const match=await admin.query(
