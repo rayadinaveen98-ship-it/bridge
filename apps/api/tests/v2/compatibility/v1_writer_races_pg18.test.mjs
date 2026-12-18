@@ -118,43 +118,49 @@ export async function writerRaceCases(t,{admin,pool,svc,people,rooms,isDenied}){
       sequence:before.sequence+1,messages:before.messages+1,events:before.events+1
     });
   });
-  await t.test("F20: a local failure before commit rolls back message, sequence and outbox",async()=>{
-    const room=rooms.legacyDirect;
-    const input={clientMessageId:randomUUID(),body:"SYNTHETIC_V1_TRANSACTION"};
-    const before=await snapshotMessageState(admin,room);
-    const fault=new Error("synthetic transaction interruption");
-    let observed=false;
-    // Fail only this test's connection, after the writes but before commit.
-    // Actual writes and rollback still execute in disposable PostgreSQL.
-    const interruptedPool={
-      query:(...args)=>pool.query(...args),
-      async connect(){
-        const c=await pool.connect();
-        return {
-          async query(sql,...args){
-            const result=await c.query(sql,...args);
-            if(typeof sql==="string"&&sql.startsWith("INSERT INTO bridge_event_outbox")){
-              observed=true;
-              assert.equal(result.rowCount,1);
-              throw fault;
-            }
-            return result;
-          },
-          release:()=>c.release()
-        };
-      }
-    };
-    const interrupted=createPostgresService(interruptedPool);
-    await assert.rejects(interrupted.sendMessage(subject(people.a),room,input),e=>e===fault);
-    assert.equal(observed,true);
-    assert.deepEqual(await snapshotMessageState(admin,room),before);
-    const accepted=await svc.sendMessage(subject(people.a),room,input);
-    assert.equal(accepted.sequenceNumber,before.sequence);
-    assert.equal((await svc.sendMessage(subject(people.a),room,input)).id,accepted.id);
-    assert.deepEqual(await snapshotMessageState(admin,room),{
-      sequence:before.sequence+1,messages:before.messages+1,events:before.events+1
+  for(const [stage,prefix] of [
+    ["message insert","INSERT INTO bridge_messages("],
+    ["sequence advance","UPDATE bridge_conversations SET next_message_sequence="],
+    ["notification insert","INSERT INTO bridge_event_outbox("]
+  ]){
+    await t.test(`F20: interruption after ${stage} rolls back an ordinary V1 send`,async()=>{
+      const room=rooms.legacyDirect;
+      const input={clientMessageId:randomUUID(),body:`SYNTHETIC_V1_TRANSACTION_${stage}`};
+      const before=await snapshotMessageState(admin,room);
+      const fault=new Error("synthetic transaction interruption");
+      let observed=false;
+      // Fail only this test's connection, after the selected write but before commit.
+      // Actual writes and rollback still execute in disposable PostgreSQL.
+      const interruptedPool={
+        query:(...args)=>pool.query(...args),
+        async connect(){
+          const c=await pool.connect();
+          return {
+            async query(sql,...args){
+              const result=await c.query(sql,...args);
+              if(typeof sql==="string"&&sql.startsWith(prefix)){
+                observed=true;
+                assert.equal(result.rowCount,1);
+                throw fault;
+              }
+              return result;
+            },
+            release:()=>c.release()
+          };
+        }
+      };
+      const interrupted=createPostgresService(interruptedPool);
+      await assert.rejects(interrupted.sendMessage(subject(people.a),room,input),e=>e===fault);
+      assert.equal(observed,true);
+      assert.deepEqual(await snapshotMessageState(admin,room),before);
+      const accepted=await svc.sendMessage(subject(people.a),room,input);
+      assert.equal(accepted.sequenceNumber,before.sequence);
+      assert.equal((await svc.sendMessage(subject(people.a),room,input)).id,accepted.id);
+      assert.deepEqual(await snapshotMessageState(admin,room),{
+        sequence:before.sequence+1,messages:before.messages+1,events:before.events+1
+      });
     });
-  });
+  }
   await t.test("F21: independent V1 workers serialize without deadlock; synthetic latency sampled",async()=>{
     const started=Date.now();
     const operations=[
