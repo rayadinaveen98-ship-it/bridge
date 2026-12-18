@@ -176,4 +176,35 @@ export async function writerRaceCases(t,{admin,pool,svc,people,rooms,isDenied}){
     assert.ok(elapsed<5000,"no worker may hang indefinitely");
     // This is a disposable single-cluster smoke check, NOT throughput certification.
   });
+  await t.test("F21: ordinary paired sends preserve sequence and delivery records",async t=>{
+    const room=rooms.legacyDirect;
+    const baseline=await snapshotMessageState(admin,room);
+    const durations=[],sequences=[],ids=new Set();
+    const batches=6;
+    const started=performance.now();
+    for(let i=0;i<batches;i++){
+      const accepted=await Promise.all([people.a,people.c].map(async person=>{
+        const t0=performance.now();
+        const message=await svc.sendMessage(subject(person),room,{
+          clientMessageId:randomUUID(),body:"SYNTHETIC_PAIRED_SEND"});
+        durations.push(performance.now()-t0);
+        return message;
+      }));
+      for(const message of accepted){
+        ids.add(message.id);
+        sequences.push(message.sequenceNumber);
+      }
+    }
+    const count=batches*2;
+    assert.equal(ids.size,count);
+    assert.deepEqual(sequences.sort((a,b)=>a-b),
+      Array.from({length:count},(_,i)=>baseline.sequence+i));
+    assert.deepEqual(await snapshotMessageState(admin,room),{
+      sequence:baseline.sequence+count,messages:baseline.messages+count,events:baseline.events+count
+    });
+    const sorted=durations.sort((a,b)=>a-b);
+    const median=(sorted[count/2-1]+sorted[count/2])/2;
+    t.diagnostic(`F21 disposable same-room baseline: sends=${count} concurrency=2 elapsedMs=${(performance.now()-started).toFixed(1)} medianMs=${median.toFixed(1)} maxMs=${sorted.at(-1).toFixed(1)}`);
+    // CI runner timings include pool/SQL overhead, not isolated lock time or production throughput.
+  });
 }
