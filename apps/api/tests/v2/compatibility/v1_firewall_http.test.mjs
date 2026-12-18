@@ -72,6 +72,39 @@ export async function httpFirewallCases(t,{admin,svc,people,rooms,keys}){
       assert.equal(a.status,b.status);
       assert.deepEqual(await a.json(),await b.json());
     });
+    await t.test("F23: ordinary V1 client disconnect releases only its own subscription",async()=>{
+      const controllers=[new AbortController(),new AbortController()];
+      const readers=[];
+      const waitForSize=async expected=>{
+        const deadline=performance.now()+2000;
+        while(hub.size!==expected && performance.now()<deadline)await sleep(20);
+        assert.equal(hub.size,expected);
+      };
+      try{
+        for(const controller of controllers){
+          const res=await request("/v1/conversations/"+rooms.legacyDirect+"/events",{
+            signal:controller.signal
+          });
+          assert.equal(res.status,200);
+          const subscription=res.body.getReader();
+          readers.push(subscription);
+          const ready=await subscription.read();
+          assert.equal(ready.done,false);
+          assert.match(new TextDecoder().decode(ready.value),/event: ready/);
+        }
+        assert.equal(hub.size,2);
+        controllers[0].abort();
+        await waitForSize(1);
+        const delivered=await hub.publish({type:"conversation.message.accepted",
+          conversationId:rooms.legacyDirect,payload:{messageId:randomUUID(),sequenceNumber:1}});
+        assert.equal(delivered,1,"the connected client must still receive its own hint");
+        controllers[1].abort();
+        await waitForSize(0);
+      }finally{
+        for(const controller of controllers)controller.abort();
+        await Promise.allSettled(readers.map(subscription=>subscription.cancel()));
+      }
+    });
     await t.test("F06/F07/F23: already-open V1 SSE closes before any V2 notification hint",async()=>{
       stream=new AbortController();
       const r=await request("/v1/conversations/"+rooms.legacySse+"/events",{
