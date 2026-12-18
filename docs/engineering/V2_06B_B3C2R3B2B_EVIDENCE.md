@@ -20,6 +20,21 @@
 - **Physical and performance:** [PR #66](https://github.com/rayadinaveen98-ship-it/bridge/pull/66) was merged; the isolated profile APK was previously reported more responsive. [PERF-01](https://github.com/rayadinaveen98-ship-it/bridge/issues/65) remains open for measurements; this is not formal device sign-off or V2 evidence. Preserve current QA and separately verify the exact APK on phone and tablet before acceptance.
 - **Approval gates:** independent review, complete offline acceptance, then separate founder approval before PR #69 merge. Production roles/key custody and any hosted change, V2 activation, new cost, destructive action or release need separate authorization. Android V2 and device/operational readiness follow their own gates. V2-16 What If? remains last before final founder release approval.
 
+## Independent review handoff
+
+Review [PR #69](https://github.com/rayadinaveen98-ship-it/bridge/pull/69) against base `11263c59a0fcf6231ef2f82186f49dfac7051d53`. The verified diff at `c541f29ede223f4c318a6382989d042a685c67d9` contains the approved 16 paths. All seven [GitHub Actions runs](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235315) succeeded at that checkpoint: [50324235315](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235315), [50324235327](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235327), [50324235449](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235449), [50324235625](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235625), [50324235333](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235333), [50324235374](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235374), [50324235548](https://github.com/rayadinaveen98-ship-it/bridge/actions/runs/50324235548). The change that introduces this handoff is documentation only. Any later source change requires identifying and verifying the new SHA.
+
+| Review lane | Evidence required to change the verdict |
+|---|---|
+| F07 / F23: live connection lifecycle | Independent review of revocation and cleanup guarantees across supported worker and connection lifecycles; isolated evidence for gaps the reviewer identifies. |
+| F08 / F15: read and write consistency | Confirm the documented consistency guarantees for bootstrap, queue status and mixed-version operations. Keep any unsupported runtime path explicitly on hold. |
+| F16: account state | Account-state ownership and writer coverage must be demonstrated independently of the cooperative test fixture. Operational or hosted claims need separate evidence and authorization. |
+| F19: response privacy | Distinguish verified response/status parity from any unmeasured timing assurance. No hosted measurements are authorized. |
+| F20 / F21: transaction safety and reliability | Use the existing timeout and pre-commit rollback tests as baseline evidence, not as coverage for all failure points or sustained concurrent load. |
+| F24: identity and migration preservation | Review the checked-in migration and fixture evidence; do not infer that the hosted schema matches it or that cutover is authorized. |
+
+For each lane, return the reviewed SHA, a verdict (PASS, PARTIAL, or BLOCKED), the supporting evidence, and the specific remaining requirement. A self-review, green CI, or review of a stale source SHA does not close an independent gate. This packet requests no merge or activation. Keep Gate H at HOLD_V2.
+
 ## Historical implementation evidence — 2026-12-17
 
 **Status:** IMPLEMENTED / 24-of-24 discrete PG18 TAP tests SUCCESS on source head `7578cb1d358bb81f3f91f664eb8c3d020edc78c0` / **MERGE GATE STILL BLOCKED by PARTIAL F01–F24 items and independent review not recorded at this stage**. Passing 24 TAP checks does **not** mean every F01–F24 acceptance area is complete; several F cases are grouped, and several remain partial.
@@ -90,5 +105,5 @@ Each case receives an explicit classification; passing a synthetic case is not h
 ## Required next evidence before merge review
 
 1. Record final PR-head SHA, changed file set, all PG18 F tests and converted TB-L01/TB-L02 TAP, all relevant predecessor workflows and Foundation PG16 regressions.
-2. Independently review remaining F08/F15/F16/F19/F20/F21/F23/F24 gaps. If a new source/test path is necessary, request a revised allowlist instead of silently extending it.
+2. Independently review remaining F07/F08/F15/F16/F19/F20/F21/F23/F24 gaps. If a new source/test path is necessary, request a revised allowlist instead of silently extending it.
 3. Keep PR #69 draft/unmerged; Gate H HOLD; obtain new founder approval for any repository merge, production code gate, hosted data query or deployment.
