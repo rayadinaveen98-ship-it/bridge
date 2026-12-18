@@ -94,10 +94,19 @@ export function createHandler(service, authentication, liveHub = null, labLogin 
         const conversationId=assertId(eventStream[1]);
         return await liveHub.open({
           subject,conversationId,req,res,
-          authorize:async()=>{
-            // A long-lived stream must not outlive the signed JWT.
+          authorize:async emit=>{
+            // Authenticate both before queueing and again inside the
+            // transaction-held V1 delivery authorization callback.
             verifyBearer(req.headers.authorization, authentication);
+            if(typeof emit==="function" &&
+               typeof service.withLegacyDeliveryPermission==="function"){
+              return service.withLegacyDeliveryPermission(subject,conversationId,()=>{
+                verifyBearer(req.headers.authorization, authentication);
+                return emit();
+              });
+            }
             await service.authorizeEvents(subject,conversationId);
+            if(typeof emit==="function")return emit();
           }
         });
       }

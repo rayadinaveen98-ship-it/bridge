@@ -10,10 +10,14 @@ export function createOutboxDispatcher(pool, publish, onError = () => {}) {
         throw new RangeError("Invalid batch size");
       }
       const q = await pool.query(
-        "WITH claim AS (SELECT id FROM bridge_event_outbox " +
-        "WHERE published_at IS NULL AND available_at <= now() " +
-        "AND (leased_until IS NULL OR leased_until < now()) " +
-        "ORDER BY available_at, id LIMIT $1 FOR UPDATE SKIP LOCKED) " +
+        "WITH claim AS (SELECT o.id FROM bridge_event_outbox o " +
+        "WHERE o.published_at IS NULL AND o.available_at <= now() " +
+        "AND (o.leased_until IS NULL OR o.leased_until < now()) " +
+        "AND o.event_type='conversation.message.accepted' " +
+        "AND EXISTS (SELECT 1 FROM bridge_conversations conv " +
+        "WHERE conv.id=o.conversation_id AND conv.policy_version IS NULL " +
+        "AND conv.v2_session_role IS NULL) " +
+        "ORDER BY o.available_at, o.id LIMIT $1 FOR UPDATE OF o SKIP LOCKED) " +
         "UPDATE bridge_event_outbox AS o SET leased_until=now()+interval '30 seconds', " +
         "attempts=o.attempts+1 FROM claim WHERE o.id=claim.id " +
         "RETURNING o.id,o.event_key,o.event_type,o.conversation_id,o.payload,o.attempts",
@@ -22,6 +26,12 @@ export function createOutboxDispatcher(pool, publish, onError = () => {}) {
       let published = 0, failed = 0;
       for (const event of q.rows) {
         try {
+          // Check again after leasing: older SSE must never publish V2 hints.
+          const allowed=await pool.query(
+            "SELECT 1 FROM bridge_conversations WHERE id=$1 " +
+            "AND policy_version IS NULL AND v2_session_role IS NULL",
+            [event.conversation_id]);
+          if(!allowed.rows.length)throw new Error("v1_event_firewall_denied");
           await publish({
             id: event.id,
             type: event.event_type,

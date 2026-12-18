@@ -42,9 +42,19 @@ export function createLiveHub({maxTotal = 100,maxPerSubject = 2,heartbeatMs = 20
       return false;
     }
   };
-  const allowed = async item => {
-    try {await item.authorize();return true;}
-    catch {close(item);return false;}
+  const allowed = async(item,emit)=>{
+    try {
+      let delivered=false,result=false;
+      // Production V1 authorizer executes the delivery callback before
+      // releasing its DB authorization mutex. Keep compatibility with
+      // test-only injected authorizers that do not accept callbacks.
+      await item.authorize(async()=>{
+        delivered=true;
+        result=typeof emit==="function" ? await emit() : true;
+      });
+      if(!delivered && typeof emit==="function")result=await emit();
+      return {ok:true,result};
+    } catch {close(item);return {ok:false,result:false};}
   };
   return {
     get size(){return subscribers.size;},
@@ -75,11 +85,12 @@ export function createLiveHub({maxTotal = 100,maxPerSubject = 2,heartbeatMs = 20
       req.on("aborted",()=>close(item));
       // 'ready' always precedes a REST fetch by the client. Subscribing BEFORE
       // fetching closes the race between the replay and live notifications.
-      write(item,"ready",{conversationId,replay:"GET /v1/conversations/:id/messages?afterSequence=<cursor>"});
+      await allowed(item,()=>write(item,"ready",{
+        conversationId,replay:"GET /v1/conversations/:id/messages?afterSequence=<cursor>"
+      }));
       item.heartbeat=setInterval(async()=>{
         if (!subscribers.has(item))return;
-        if(!await allowed(item))return;
-        write(item,"heartbeat",{});
+        await allowed(item,()=>write(item,"heartbeat",{}));
       },heartbeatMs);
       item.heartbeat.unref?.();
       return true;
@@ -94,12 +105,12 @@ export function createLiveHub({maxTotal = 100,maxPerSubject = 2,heartbeatMs = 20
       const clients=[...(rooms.get(event.conversationId)||[])];
       let pushed=0;
       for(const item of clients){
-        if(!await allowed(item))continue;
-        if(write(item,"message-available",{
+        const permission=await allowed(item,()=>write(item,"message-available",{
           conversationId:event.conversationId,
           messageId:event.payload.messageId,
           sequenceNumber:event.payload.sequenceNumber
-        }))pushed++;
+        }));
+        if(permission.ok && permission.result)pushed++;
       }
       return pushed;
     },

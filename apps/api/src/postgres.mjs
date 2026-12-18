@@ -1,9 +1,21 @@
 import { randomInt } from "node:crypto";
 import { findCandidate } from "../../../packages/matching/src/index.mjs";
 import { ApiError } from "./auth.mjs";
+import {assertLegacyRoom,legacyRoomPredicate,legacyConnectionPredicate,unavailable} from "./v2/v1_firewall.mjs";
 
 const MATCH_MUTEX_ID = 714411; // M1 only; global matchmaking/blocks lock, revisit for scaling.
 const PAGE_SIZE = 50;
+// Do not allow a nullable-policy V1 room to reuse a relationship that has
+// already acquired a V2-only direct room, even before the relation is marked.
+const LEGACY_RELATION_NO_V2_ALIAS =
+  "AND NOT EXISTS (SELECT 1 FROM bridge_conversations v2_alias "+
+  "WHERE v2_alias.connection_id=bridge_connections.id AND "+
+  "(v2_alias.policy_version IS NOT NULL OR v2_alias.v2_session_role IS NOT NULL))";
+async function v1Mutex(c){
+  // Global-first lock order; a lock timeout must fail closed.
+  await c.query("SET LOCAL lock_timeout = '2000ms'");
+  await c.query("SELECT pg_advisory_xact_lock($1)",[MATCH_MUTEX_ID]);
+}
 
 export async function transaction(pool, action) {
   const client = await pool.connect();
@@ -52,10 +64,13 @@ async function blocked(c, a, b) {
 }
 
 async function participants(c, conversationId, subject) {
+  await v1Mutex(c);
   const me = await account(c,subject,true);
-  const conv = requireRows(await c.query(
-    "SELECT id,state,kind,next_message_sequence,match_session_id FROM bridge_conversations WHERE id=$1 FOR UPDATE",
-    [conversationId]), 404);
+  const room=await c.query(
+    "SELECT id,state,kind,next_message_sequence,match_session_id,policy_version,v2_session_role FROM bridge_conversations WHERE id=$1 FOR UPDATE",
+    [conversationId]);
+  // Identical denial for missing, guessed, V2 and unknown-version rooms.
+  const conv=assertLegacyRoom(room.rows[0]);
   const q = await c.query(
     "SELECT account_id,left_at FROM bridge_conversation_participants WHERE conversation_id=$1 ORDER BY account_id", [conversationId]);
   const members=q.rows.map(x=>x.account_id);
@@ -65,6 +80,25 @@ async function participants(c, conversationId, subject) {
   return {me,other,conv,participant:q.rows.find(x=>x.account_id===me.id)};
 }
 
+async function authorizeLegacyEvents(c,subject,conversationId) {
+  const {other,conv,participant,me}=await participants(c,conversationId,subject);
+  if(conv.state!=="open" || participant.left_at)
+    throw new ApiError(403,"conversation_closed");
+  const recipient=await c.query(
+    "SELECT status,age_verified_at,safety_eligible FROM bridge_accounts WHERE id=$1",[other]);
+  if(recipient.rows[0]?.status!=="active" || !recipient.rows[0]?.age_verified_at ||
+     recipient.rows[0]?.safety_eligible!==true)
+    throw new ApiError(403,"recipient_unavailable");
+  if(conv.kind==="connection"){
+    const pair=[me.id,other].sort();
+    const linked=await c.query(
+      "SELECT 1 FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL " +
+      LEGACY_RELATION_NO_V2_ALIAS,pair);
+    if(!linked.rows.length)throw new ApiError(403,"connection_closed");
+  }
+  return true;
+}
+
 export function createPostgresService(pool, onError = () => {}) {
   if (!pool?.query || !pool?.connect) throw new TypeError("Postgres pool required");
   return {
@@ -72,23 +106,13 @@ export function createPostgresService(pool, onError = () => {}) {
     // Checked on connection AND before every live notification. The client
     // never chooses its own age, account ID or moderation eligibility.
     async authorizeEvents(subject,conversationId) {
+      return transaction(pool,c=>authorizeLegacyEvents(c,subject,conversationId));
+    },
+    async withLegacyDeliveryPermission(subject,conversationId,emit) {
+      if(typeof emit!=="function")throw new TypeError("Delivery callback required");
       return transaction(pool,async c=>{
-        const {other,conv,participant,me}=await participants(c,conversationId,subject);
-        if(conv.state!=="open" || participant.left_at)
-          throw new ApiError(403,"conversation_closed");
-        const recipient=await c.query(
-          "SELECT status,age_verified_at,safety_eligible FROM bridge_accounts WHERE id=$1",[other]);
-        if(recipient.rows[0]?.status!=="active" || !recipient.rows[0]?.age_verified_at ||
-           recipient.rows[0]?.safety_eligible!==true)
-          throw new ApiError(403,"recipient_unavailable");
-        if(conv.kind==="connection"){
-          const pair=[me.id,other].sort();
-          const linked=await c.query(
-            "SELECT 1 FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL",
-            pair);
-          if(!linked.rows.length)throw new ApiError(403,"connection_closed");
-        }
-        return true;
+        await authorizeLegacyEvents(c,subject,conversationId);
+        return emit();
       });
     },
     async bootstrap(subject) {
@@ -109,6 +133,7 @@ export function createPostgresService(pool, onError = () => {}) {
           "part.conversation_id=conv.id AND part.account_id=slot.account_id " +
           "WHERE slot.account_id=$1 AND ms.state='active' " +
           "AND conv.kind='random' AND conv.state='open' " +
+          "AND "+legacyRoomPredicate("conv")+" " +
           "AND part.left_at IS NULL LIMIT 1", [me.id]);
         // Only a live waiting request can be resumed. An already-matched
         // conversation takes precedence; expired or reserved queue rows are
@@ -161,8 +186,9 @@ export function createPostgresService(pool, onError = () => {}) {
         }
         if(existing && existing.request_id===idempotencyKey) {
           if(existing.state==="reserved"){
-            const found=await c.query("SELECT id FROM bridge_conversations WHERE match_session_id=$1",[existing.match_session_id]);
-            return {requestId:idempotencyKey,state:"connected",conversationId:found.rows[0]?.id||null};
+            const found=await c.query("SELECT id FROM bridge_conversations WHERE match_session_id=$1 AND policy_version IS NULL AND v2_session_role IS NULL",[existing.match_session_id]);
+            if(!found.rows.length)throw unavailable();
+            return {requestId:idempotencyKey,state:"connected",conversationId:found.rows[0].id};
           }
           return {requestId:idempotencyKey,state:existing.state};
         }
@@ -229,15 +255,20 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async queueStatus(subject,requestId) {
-      const me=await pool.query("SELECT id FROM bridge_accounts WHERE auth_subject=$1",[subject]);
-      const a=requireRows(me,403,"account_unavailable");
-      const q=requireRows(await pool.query(
-        "SELECT q.state,q.expires_at,q.match_session_id,c.id AS conversation_id " +
-        "FROM bridge_match_queue q LEFT JOIN bridge_conversations c ON c.match_session_id=q.match_session_id " +
-        "WHERE q.account_id=$1 AND q.request_id=$2",[a.id,requestId]));
-      const expired=q.state==="waiting" && new Date(q.expires_at).getTime()<=Date.now();
-      return {requestId,state:expired?"expired":q.state==="reserved"?"connected":q.state,
-        conversationId:q.conversation_id||null};
+      return transaction(pool,async c=>{
+        await v1Mutex(c);
+        const me=await c.query("SELECT id FROM bridge_accounts WHERE auth_subject=$1",[subject]);
+        const a=requireRows(me,403,"account_unavailable");
+        const q=requireRows(await c.query(
+          "SELECT q.state,q.expires_at,q.match_session_id,c.id AS conversation_id " +
+          "FROM bridge_match_queue q LEFT JOIN bridge_conversations c " +
+          "ON c.match_session_id=q.match_session_id AND "+legacyRoomPredicate("c")+" " +
+          "WHERE q.account_id=$1 AND q.request_id=$2",[a.id,requestId]));
+        if(q.state==="reserved" && !q.conversation_id)throw unavailable();
+        const expired=q.state==="waiting" && new Date(q.expires_at).getTime()<=Date.now();
+        return {requestId,state:expired?"expired":q.state==="reserved"?"connected":q.state,
+          conversationId:q.conversation_id||null};
+      });
     },
     async cancelQueue(subject,requestId) {
       await transaction(pool,async c=>{
@@ -284,7 +315,8 @@ export function createPostgresService(pool, onError = () => {}) {
            otherAccount.rows[0]?.safety_eligible!==true) throw new ApiError(403,"recipient_unavailable");
         if(conv.kind==="connection"){
           const valid=await c.query("SELECT 1 FROM bridge_connections WHERE " +
-            "member_low=$1 AND member_high=$2 AND ended_at IS NULL",[...[me.id,other].sort()]);
+            "member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL " +
+            LEGACY_RELATION_NO_V2_ALIAS,[...[me.id,other].sort()]);
           if(!valid.rows.length) throw new ApiError(403,"connection_closed");
         }
         const old=await c.query(
@@ -345,7 +377,8 @@ export function createPostgresService(pool, onError = () => {}) {
           const pair=[me.id,other].sort();
           const current=await c.query(
             "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 " +
-            "AND ended_at IS NULL",[...pair]);
+            "AND ended_at IS NULL AND policy_version IS NULL " +
+             LEGACY_RELATION_NO_V2_ALIAS,[...pair]);
           if(!current.rows.length)throw new ApiError(409,"connection_closed");
           return {status:"connected",connectionId:current.rows[0].id};
         }
@@ -365,7 +398,8 @@ export function createPostgresService(pool, onError = () => {}) {
         let connectionId=existing.rows[0]?.id;
         if(!connectionId) {
           const same=await c.query(
-            "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL",
+            "SELECT id FROM bridge_connections WHERE member_low=$1 AND member_high=$2 AND ended_at IS NULL AND policy_version IS NULL " +
+             LEGACY_RELATION_NO_V2_ALIAS,
             pair);
           connectionId=same.rows[0]?.id;
         }
@@ -384,10 +418,12 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async connections(subject) {
-      const me=requireRows(await pool.query(
+      return transaction(pool,async c=>{
+        await v1Mutex(c);
+        const me=requireRows(await c.query(
         "SELECT id FROM bridge_accounts WHERE auth_subject=$1 AND status='active' " +
         "AND age_verified_at IS NOT NULL AND safety_eligible=true",[subject]),403);
-      const q=await pool.query(
+        const q=await c.query(
         "SELECT co.id,co.source_conversation_id,co.created_at,p.pseudonym " +
         "FROM bridge_connections co JOIN bridge_profiles p ON p.account_id = " +
         "(CASE WHEN co.member_low=$1 THEN co.member_high ELSE co.member_low END) " +
@@ -396,12 +432,18 @@ export function createPostgresService(pool, onError = () => {}) {
         "WHERE (co.member_low=$1 OR co.member_high=$1) AND co.ended_at IS NULL " +
         "AND peer.status='active' AND peer.age_verified_at IS NOT NULL " +
         "AND peer.safety_eligible=true AND conversation.state='open' " +
+         "AND "+legacyRoomPredicate("conversation")+" " +
+         "AND "+legacyConnectionPredicate("co")+" " +
+         "AND NOT EXISTS (SELECT 1 FROM bridge_conversations v2_alias " +
+         "WHERE v2_alias.connection_id=co.id AND " +
+         "(v2_alias.policy_version IS NOT NULL OR v2_alias.v2_session_role IS NOT NULL)) " +
         "AND NOT EXISTS(SELECT 1 FROM bridge_blocks b WHERE " +
         "(b.blocker_id=co.member_low AND b.blocked_id=co.member_high) OR " +
         "(b.blocker_id=co.member_high AND b.blocked_id=co.member_low)) " +
         "ORDER BY co.created_at DESC LIMIT 100",[me.id]);
       return q.rows.map(x=>({id:x.id,conversationId:x.source_conversation_id,
         pseudonym:x.pseudonym,createdAt:x.created_at}));
+      });
     },
     async block(subject,targetId) {
       await transaction(pool,async c=>{
@@ -433,8 +475,11 @@ export function createPostgresService(pool, onError = () => {}) {
       });
     },
     async unblock(subject,targetId) {
-      const me=requireRows(await pool.query("SELECT id FROM bridge_accounts WHERE auth_subject=$1",[subject]),403);
-      await pool.query("DELETE FROM bridge_blocks WHERE blocker_id=$1 AND blocked_id=$2",[me.id,targetId]);
+      await transaction(pool,async c=>{
+        await v1Mutex(c);
+        const me=await account(c,subject);
+        await c.query("DELETE FROM bridge_blocks WHERE blocker_id=$1 AND blocked_id=$2",[me.id,targetId]);
+      });
     },
     async report(subject,input) {
       return transaction(pool,async c=>{

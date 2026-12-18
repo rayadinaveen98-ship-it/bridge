@@ -9,7 +9,12 @@ test("acknowledges delivery only after publisher completes",async()=>{
   const calls=[];
   const pool={async query(sql,args){
     calls.push(sql);
-    if(sql.includes("WITH claim"))return {rows:[event]};
+    if(sql.includes("WITH claim")){
+      assert.match(sql,/conv\.policy_version IS NULL/);
+      assert.match(sql,/conv\.v2_session_role IS NULL/);
+      return {rows:[event]};
+    }
+    if(sql.includes("FROM bridge_conversations WHERE id="))return {rows:[{ok:1}]};
     if(sql.includes("published_at=now()"))return {rows:[{id:"e1"}]};
     throw new Error("unexpected SQL");
   }};
@@ -24,7 +29,12 @@ test("publisher failures leave event retryable instead of acknowledging",async()
   const calls=[];
   const pool={async query(sql){
     calls.push(sql);
-    if(sql.includes("WITH claim"))return {rows:[event]};
+    if(sql.includes("WITH claim")){
+      assert.match(sql,/conv\.policy_version IS NULL/);
+      assert.match(sql,/conv\.v2_session_role IS NULL/);
+      return {rows:[event]};
+    }
+    if(sql.includes("FROM bridge_conversations WHERE id="))return {rows:[{ok:1}]};
     if(sql.includes("available_at=now()"))return {rows:[]};
     throw new Error("must not acknowledge");
   }};
@@ -40,4 +50,20 @@ test("requires bounded batch size",async()=>{
   const pool={query:async()=>({rows:[]})};
   await assert.rejects(createOutboxDispatcher(pool,async()=>{}).drainOnce(0),RangeError);
   await assert.rejects(createOutboxDispatcher(pool,async()=>{}).drainOnce(101),RangeError);
+});
+
+test("V2-marked room fails outbox pre-publish without disclosure or ack",async()=>{
+  const seen=[];
+  const pool={async query(sql){
+    seen.push(sql);
+    if(sql.includes("WITH claim"))return {rows:[event]};
+    if(sql.includes("FROM bridge_conversations WHERE id="))return {rows:[]};
+    if(sql.includes("available_at=now()"))return {rows:[]};
+    throw Error("Unexpected SQL or unsafe acknowledgment");
+  }};
+  let delivered=false;
+  const result=await createOutboxDispatcher(pool,async()=>{delivered=true;}).drainOnce();
+  assert.deepEqual(result,{claimed:1,published:0,failed:1});
+  assert.equal(delivered,false);
+  assert.ok(!seen.some(sql=>sql.includes("published_at=now()")));
 });
