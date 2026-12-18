@@ -4,10 +4,17 @@
  */
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {createPostgresService} from "../../../src/postgres.mjs";
 import {subject} from "../identity/fixtures.mjs";
 
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export async function writerRaceCases(t,{admin,svc,people,rooms,isDenied}){
+const snapshotMessageState=async(admin,room)=> (await admin.query(
+  "SELECT next_message_sequence::int AS sequence, "+
+  "(SELECT count(*)::int FROM bridge_messages WHERE conversation_id=$1) AS messages, "+
+  "(SELECT count(*)::int FROM bridge_event_outbox WHERE conversation_id=$1) AS events "+
+  "FROM bridge_conversations WHERE id=$1",[room])).rows[0];
+
+export async function writerRaceCases(t,{admin,pool,svc,people,rooms,isDenied}){
   await t.test("F13: V1 send commits first, subsequent Block closes access but preserves safety evidence",async()=>{
     const msg=await svc.sendMessage(subject(people.a),rooms.legacyRace,{
       clientMessageId:randomUUID(),body:"SYNTHETIC_BEFORE_BLOCK"});
@@ -92,11 +99,7 @@ export async function writerRaceCases(t,{admin,svc,people,rooms,isDenied}){
   await t.test("F20/F21: a timed-out V1 write leaves no changes and retries exactly once",async()=>{
     const room=rooms.legacyDirect;
     const input={clientMessageId:randomUUID(),body:"SYNTHETIC_V1_RETRY"};
-    const snapshot=async()=> (await admin.query(
-      "SELECT next_message_sequence::int AS sequence, "+
-      "(SELECT count(*)::int FROM bridge_messages WHERE conversation_id=$1) AS messages, "+
-      "(SELECT count(*)::int FROM bridge_event_outbox WHERE conversation_id=$1) AS events "+
-      "FROM bridge_conversations WHERE id=$1",[room])).rows[0];
+    const snapshot=()=>snapshotMessageState(admin,room);
     const before=await snapshot();
     await admin.query("BEGIN");
     try{
@@ -112,6 +115,43 @@ export async function writerRaceCases(t,{admin,svc,people,rooms,isDenied}){
     assert.equal(duplicate.id,accepted.id);
     assert.equal(accepted.sequenceNumber,before.sequence);
     assert.deepEqual(await snapshot(),{
+      sequence:before.sequence+1,messages:before.messages+1,events:before.events+1
+    });
+  });
+  await t.test("F20: a local failure before commit rolls back message, sequence and outbox",async()=>{
+    const room=rooms.legacyDirect;
+    const input={clientMessageId:randomUUID(),body:"SYNTHETIC_V1_TRANSACTION"};
+    const before=await snapshotMessageState(admin,room);
+    const fault=new Error("synthetic transaction interruption");
+    let observed=false;
+    // Fail only this test's connection, after the writes but before commit.
+    // Actual writes and rollback still execute in disposable PostgreSQL.
+    const interruptedPool={
+      query:(...args)=>pool.query(...args),
+      async connect(){
+        const c=await pool.connect();
+        return {
+          async query(sql,...args){
+            const result=await c.query(sql,...args);
+            if(typeof sql==="string"&&sql.startsWith("INSERT INTO bridge_event_outbox")){
+              observed=true;
+              assert.equal(result.rowCount,1);
+              throw fault;
+            }
+            return result;
+          },
+          release:()=>c.release()
+        };
+      }
+    };
+    const interrupted=createPostgresService(interruptedPool);
+    await assert.rejects(interrupted.sendMessage(subject(people.a),room,input),e=>e===fault);
+    assert.equal(observed,true);
+    assert.deepEqual(await snapshotMessageState(admin,room),before);
+    const accepted=await svc.sendMessage(subject(people.a),room,input);
+    assert.equal(accepted.sequenceNumber,before.sequence);
+    assert.equal((await svc.sendMessage(subject(people.a),room,input)).id,accepted.id);
+    assert.deepEqual(await snapshotMessageState(admin,room),{
       sequence:before.sequence+1,messages:before.messages+1,events:before.events+1
     });
   });
