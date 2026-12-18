@@ -109,6 +109,29 @@ test("F01-F24 V1 firewall under checked-in schema and real PostgreSQL 18",
           assert.equal((await admin.query("SELECT count(*)::int n FROM bridge_event_outbox WHERE conversation_id=$1",[room])).rows[0].n,0);
         }
       });
+      await t.test("F08: ordinary V1 search survives reopen and clears after cancellation",async()=>{
+        const requestId=randomUUID();
+        const caller=subject(people.c);
+        await admin.query("INSERT INTO bridge_match_queue(account_id,request_id,state,intention,expires_at) "+
+          "VALUES($1,$2,'waiting','just_chat',clock_timestamp()+interval '2 minutes')",
+          [people.c,requestId]);
+        try{
+          const before=await svc.bootstrap(caller);
+          assert.equal(before.activeSearchRequestId,requestId);
+          assert.equal(before.activeConversationId,null);
+          assert.deepEqual(await svc.queueStatus(caller,requestId),{
+            requestId,state:"waiting",conversationId:null
+          });
+          await svc.cancelQueue(caller,requestId);
+          assert.equal((await svc.bootstrap(caller)).activeSearchRequestId,null);
+          assert.deepEqual(await svc.queueStatus(caller,requestId),{
+            requestId,state:"cancelled",conversationId:null
+          });
+        }finally{
+          await admin.query("DELETE FROM bridge_match_queue WHERE account_id=$1 AND request_id=$2",
+            [people.c,requestId]);
+        }
+      });
       await t.test("F08: bootstrap and queueStatus suppress V2 match/room identifiers",async()=>{
         const requestId=randomUUID();
         const match=await admin.query(
