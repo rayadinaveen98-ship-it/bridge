@@ -147,3 +147,71 @@ test("slow or excessive subscribers cannot grow without bound",async()=>{
     a?.close();b?.close();hub.closeAll();await server.close();
   }
 });
+
+test("V1 SSE delivery callback stays inside authorization; revoked room emits no hint",async()=>{
+  const calls=[];
+  let authorized=true;
+  const service={
+    async authorizeEvents(){if(!authorized)throw new ApiError(404,"resource_unavailable");},
+    async withLegacyDeliveryPermission(subject,room,emit){
+      assert.ok(subject);
+      assert.equal(room,CONVO);
+      calls.push("authorize-enter");
+      if(!authorized)throw new ApiError(404,"resource_unavailable");
+      const result=await emit();
+      calls.push("authorize-exit");
+      return result;
+    }
+  };
+  const hub=createLiveHub({heartbeatMs:1000});
+  const server=await serve(service,hub);
+  let stream;
+  try{
+    stream=await openSse(server.port,"person-a");
+    assert.equal(stream.status,200);
+    await stream.wait("ready");
+    assert.equal(hub.size,1);
+    assert.ok(calls.includes("authorize-enter"));
+    assert.ok(calls.includes("authorize-exit"));
+    authorized=false;
+    assert.equal(await hub.publish({type:"conversation.message.accepted",
+      conversationId:CONVO,payload:{messageId:KEY_ID,sequenceNumber:5}}),0);
+    assert.equal(hub.size,0);
+    assert.ok(!stream.received.some(x=>x.type==="message-available"));
+  }finally{
+    stream?.close();hub.closeAll();await server.close();
+  }
+});
+
+test("disconnect during initial SSE delivery authorization does not reopen subscription",async()=>{
+  const {EventEmitter}=await import("node:events");
+  const hub=createLiveHub({heartbeatMs:1000});
+  const req=new EventEmitter();
+  const res=new EventEmitter();
+  res.writeHead=()=>{};
+  res.write=()=>{assert.fail("Disconnected stream must not emit");};
+  res.end=()=>{res.writableEnded=true;};
+  let enter,release;
+  const entered=new Promise(resolve=>{enter=resolve;});
+  const pending=new Promise(resolve=>{release=resolve;});
+  const opening=hub.open({subject:"person-a",conversationId:CONVO,req,res,
+    async authorize(emit){
+      if(!emit)return;
+      enter();
+      await pending;
+      await emit();
+    }
+  });
+  try{
+    await entered;
+    assert.equal(hub.size,1);
+    req.emit("aborted");
+    assert.equal(hub.size,0);
+    release();
+    assert.equal(await opening,false);
+    assert.equal(hub.size,0);
+  }finally{
+    release();
+    hub.closeAll();
+  }
+});
