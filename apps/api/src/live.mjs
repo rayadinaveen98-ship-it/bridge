@@ -88,6 +88,9 @@ export function createLiveHub({maxTotal = 100,maxPerSubject = 2,heartbeatMs = 20
       await allowed(item,()=>write(item,"ready",{
         conversationId,replay:"GET /v1/conversations/:id/messages?afterSequence=<cursor>"
       }));
+      // Authorization can yield while the client disconnects. Never arm a
+      // heartbeat for a subscriber that cleanup has already removed.
+      if (!subscribers.has(item)) return false;
       item.heartbeat=setInterval(async()=>{
         if (!subscribers.has(item))return;
         await allowed(item,()=>write(item,"heartbeat",{}));
