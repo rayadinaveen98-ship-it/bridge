@@ -182,3 +182,36 @@ test("V1 SSE delivery callback stays inside authorization; revoked room emits no
     stream?.close();hub.closeAll();await server.close();
   }
 });
+
+test("disconnect during initial SSE delivery authorization does not reopen subscription",async()=>{
+  const {EventEmitter}=await import("node:events");
+  const hub=createLiveHub({heartbeatMs:1000});
+  const req=new EventEmitter();
+  const res=new EventEmitter();
+  res.writeHead=()=>{};
+  res.write=()=>{assert.fail("Disconnected stream must not emit");};
+  res.end=()=>{res.writableEnded=true;};
+  let enter,release;
+  const entered=new Promise(resolve=>{enter=resolve;});
+  const pending=new Promise(resolve=>{release=resolve;});
+  const opening=hub.open({subject:"person-a",conversationId:CONVO,req,res,
+    async authorize(emit){
+      if(!emit)return;
+      enter();
+      await pending;
+      await emit();
+    }
+  });
+  try{
+    await entered;
+    assert.equal(hub.size,1);
+    req.emit("aborted");
+    assert.equal(hub.size,0);
+    release();
+    assert.equal(await opening,false);
+    assert.equal(hub.size,0);
+  }finally{
+    release();
+    hub.closeAll();
+  }
+});
